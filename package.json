@@ -1,9 +1,12 @@
 {
   "name": "red55-pi-qwen-provider",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "Qwen AI provider extension for Pi - OAuth authentication with qwen.ai",
   "main": "index.ts",
   "type": "module",
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\""
+  },
   "keywords": [
     "pi-package",
     "pi",
@@ -23,7 +26,7 @@
   },
   "homepage": "https://github.com/red55/pi-qwen-provider#readme",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.3.0"
   },
   "pi": {
     "extensions": [

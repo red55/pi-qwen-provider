@@ -16,7 +16,7 @@ pi -p git:github.com/red55/pi-qwen-provider
 
 ## Features
 
-- **OAuth Authentication**: Sign in with your qwen.ai account (free 1,000 requests/day)
+- **OAuth Authentication**: Sign in with your qwen.ai account — choose the free tier (1,000 requests/day) or a paid Qwen Subscription (Plus/Pro plan)
 - **Automatic Token Refresh**: Tokens are automatically refreshed when expired
 - **Multiple Models**: Access to Qwen3 Coder Plus, Qwen3 Coder Flash, and more
 - **Vision Support**: Some models support image input
@@ -34,14 +34,14 @@ No external requirements! Just install and login.
 pi -p npm:red55-pi-qwen-provider
 ```
 
-### 2. Login with OAuth (recommended - free)
+### 2. Login with OAuth (recommended)
 
 ```
 pi
 /login qwen-ai
 ```
 
-This will open a browser window for you to sign in with your qwen.ai account.
+You will be asked how to sign in: **Free tier — 1,000 requests/day** (any qwen.ai account) or **Qwen Subscription — paid Plus/Pro plan** (requires an active paid plan). A browser window opens for you to approve the sign-in. Older pi versions without the selection prompt default to the free tier.
 
 ### 3. Use a model
 
@@ -67,13 +67,18 @@ pi
 
 ## Authentication
 
-### OAuth (Recommended - Free)
+### OAuth (Recommended)
 
-Sign in with your qwen.ai account for 1,000 free requests per day.
+`/login qwen-ai` asks how you want to sign in:
+
+- **Free tier** — 1,000 requests/day with any qwen.ai account. Models are served from `portal.qwen.ai`.
+- **Qwen Subscription** — requires an **active paid Plus/Pro plan**. Models are served from `api.qwen.ai` via a live model catalog. Free accounts get a clear error pointing to the free tier or to https://chat.qwen.ai/?memberPlan=qwen_code to activate a plan.
 
 ```
 /login qwen-ai
 ```
+
+Older pi versions without the selection prompt default to the free tier. Credentials stored before the choice existed keep working as free tier.
 
 ### API Key (Alternative)
 
