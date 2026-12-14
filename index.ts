@@ -486,6 +486,12 @@ async function loginQwenSubscription(callbacks: OAuthLoginCallbacks): Promise<OA
 }
 
 async function refreshQwenToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
+	return credentials.flow === "subscription"
+		? refreshSubscriptionToken(credentials)
+		: refreshFreeToken(credentials);
+}
+
+async function refreshFreeToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
 	const body = new URLSearchParams({
 		grant_type: "refresh_token",
 		refresh_token: credentials.refresh,
@@ -520,6 +526,47 @@ async function refreshQwenToken(credentials: OAuthCredentials): Promise<OAuthCre
 		access: data.access_token,
 		expires: expiresAt,
 		enterpriseUrl: data.resource_url ?? credentials.enterpriseUrl,
+	};
+}
+
+async function refreshSubscriptionToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
+	const body = new URLSearchParams({
+		grant_type: "refresh_token",
+		client_id: QWEN_SUBSCRIPTION_CLIENT_ID,
+		refresh_token: credentials.refresh,
+	});
+
+	const response = await fetch(`${QWEN_SUBSCRIPTION_AUTH_BASE}/token`, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/x-www-form-urlencoded",
+			Accept: "application/json",
+			"User-Agent": QWEN_USER_AGENT,
+		},
+		body: body.toString(),
+		signal: AbortSignal.timeout(30_000),
+	});
+
+	if (!response.ok) {
+		const text = await response.text();
+		if (response.status === 400 || response.status === 401) {
+			throw new Error("Qwen Subscription login expired. Please /login qwen-ai again.");
+		}
+		throw new Error(`Token refresh failed: ${response.status} ${text}`);
+	}
+
+	const data = (await response.json()) as TokenResponse;
+
+	if (!data.access_token) {
+		throw new Error("Token refresh failed: no access token in response");
+	}
+
+	return {
+		refresh: data.refresh_token || credentials.refresh,
+		access: data.access_token,
+		expires: Date.now() + data.expires_in * 1000 - 5 * 60 * 1000,
+		flow: "subscription",
+		plan: credentials.plan,
 	};
 }
 

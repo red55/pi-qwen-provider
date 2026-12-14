@@ -366,3 +366,49 @@ test("abort signal cancels polling", async (t) => {
 	controller.abort();
 	await assert.rejects(p, /cancelled/i);
 });
+
+test("subscription refresh hits auth.qwen.ai with qwen-code-cli client and UA", async () => {
+	route((u, b) => u === "https://auth.qwen.ai/api/oauth/token" && b.get("grant_type") === "refresh_token", () =>
+		json(200, { access_token: "sub-access-2", refresh_token: "sub-refresh-2", token_type: "Bearer", expires_in: 3600, scope: "model:invoke profile:read" }));
+	const { config } = await loadProvider();
+	const cred = await config.oauth.refreshToken({ access: "old", refresh: "sub-refresh-1", expires: 0, flow: "subscription", plan: "plus" });
+	assert.equal(cred.access, "sub-access-2");
+	assert.equal(cred.refresh, "sub-refresh-2");
+	assert.equal(cred.flow, "subscription");
+	assert.equal(cred.plan, "plus");
+	const req = captured.at(-1)!;
+	assert.equal(req.body.get("client_id"), "qwen-code-cli");
+	assert.equal(req.body.get("refresh_token"), "sub-refresh-1");
+	assert.match(req.headers["user-agent"], UA_PATTERN);
+	assert.ok(!captured.some((r) => r.url.startsWith("https://chat.qwen.ai")));
+});
+
+test("unmarked stored credentials refresh via the legacy endpoint", async () => {
+	route((u, b) => u === "https://chat.qwen.ai/api/v1/oauth2/token" && b.get("grant_type") === "refresh_token", () =>
+		json(200, { access_token: "free-access-2", token_type: "Bearer", expires_in: 3600 }));
+	const { config } = await loadProvider();
+	const cred = await config.oauth.refreshToken({ access: "old", refresh: "free-refresh-1", expires: 0 });
+	assert.equal(cred.access, "free-access-2");
+	assert.equal(cred.refresh, "free-refresh-1"); // no rotated token -> preserved
+	assert.ok(captured.at(-1)!.url.startsWith("https://chat.qwen.ai"));
+});
+
+test("subscription refresh without rotated token preserves the old one", async () => {
+	route((u, b) => u === "https://auth.qwen.ai/api/oauth/token" && b.get("grant_type") === "refresh_token", () =>
+		json(200, { access_token: "sub-access-2", token_type: "Bearer", expires_in: 3600, scope: "s" }));
+	const { config } = await loadProvider();
+	const cred = await config.oauth.refreshToken({ access: "old", refresh: "sub-refresh-1", expires: 0, flow: "subscription", plan: "pro" });
+	assert.equal(cred.refresh, "sub-refresh-1");
+});
+
+test("subscription refresh 400/401 tells the user to login again", async () => {
+	const statuses = [400, 401];
+	route((u, b) => u === "https://auth.qwen.ai/api/oauth/token" && b.get("grant_type") === "refresh_token", () =>
+		json(statuses.shift() ?? 401, { error: "invalid_grant" }));
+	for (const _ of [400, 401]) {
+		const { config } = await loadProvider();
+		await assert.rejects(
+			config.oauth.refreshToken({ access: "old", refresh: "r", expires: 0, flow: "subscription" }),
+			/Qwen Subscription login expired\. Please \/login qwen-ai again\./);
+	}
+});
