@@ -29,6 +29,9 @@ const QWEN_CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56";
 const QWEN_SCOPE = "openid profile email model.completion";
 const QWEN_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 
+// User-Agent matching qwen-code (qwen.ai WAF blocks requests without one)
+const QWEN_USER_AGENT = `QwenCode/0.30.0 (${process.platform}; ${process.arch})`;
+
 // API endpoints
 const QWEN_DEFAULT_BASE_URL = "https://portal.qwen.ai/v1";
 const QWEN_MODELS_ENDPOINT = "https://portal.qwen.ai/v1/models";
@@ -116,6 +119,7 @@ async function startDeviceFlow(): Promise<{ deviceCode: DeviceCodeResponse; veri
 	const headers: Record<string, string> = {
 		"Content-Type": "application/x-www-form-urlencoded",
 		Accept: "application/json",
+		"User-Agent": QWEN_USER_AGENT,
 	};
 	const requestId = globalThis.crypto?.randomUUID?.();
 	if (requestId) headers["x-request-id"] = requestId;
@@ -189,6 +193,7 @@ async function pollForToken(
 			headers: {
 				"Content-Type": "application/x-www-form-urlencoded",
 				Accept: "application/json",
+				"User-Agent": QWEN_USER_AGENT,
 			},
 			body: body.toString(),
 		});
@@ -269,6 +274,7 @@ async function refreshQwenToken(credentials: OAuthCredentials): Promise<OAuthCre
 		headers: {
 			"Content-Type": "application/x-www-form-urlencoded",
 			Accept: "application/json",
+			"User-Agent": QWEN_USER_AGENT,
 		},
 		body: body.toString(),
 	});
@@ -446,7 +452,7 @@ const QWEN_PROVIDER_CONFIG = {
 	apiKey: "DASHSCOPE_API_KEY",
 	api: "openai-completions" as const,
 	headers: {
-		"User-Agent": "pi-qwen-provider",
+		"User-Agent": QWEN_USER_AGENT,
 	},
 };
 
