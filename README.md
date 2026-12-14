@@ -1,17 +1,17 @@
-# pi-qwen-provider
+# red55-pi-qwen-provider
 
 A Pi extension to use Qwen AI models via OAuth authentication with qwen.ai.
 
 ## Installation
 
 ```
-pi -p npm:pi-qwen-provider
+pi -p npm:red55-pi-qwen-provider
 ```
 
 Or via GitHub:
 
 ```
-pi -p git:github.com/aerab243/pi-qwen-provider
+pi -p git:github.com/red55/pi-qwen-provider
 ```
 
 ## Features
@@ -31,7 +31,7 @@ No external requirements! Just install and login.
 ### 1. Install the extension
 
 ```
-pi -p npm:pi-qwen-provider
+pi -p npm:red55-pi-qwen-provider
 ```
 
 ### 2. Login with OAuth (recommended - free)

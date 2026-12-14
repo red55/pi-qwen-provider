@@ -1,5 +1,5 @@
 {
-  "name": "pi-qwen-provider",
+  "name": "red55-pi-qwen-provider",
   "version": "1.0.4",
   "description": "Qwen AI provider extension for Pi - OAuth authentication with qwen.ai",
   "main": "index.ts",
@@ -15,13 +15,13 @@
     "provider",
     "oauth"
   ],
-  "author": "aerab243",
+  "author": "Leonid Korokh <lkorokh@gmail.com>",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/aerab243/pi-qwen-provider.git"
+    "url": "https://github.com/red55/pi-qwen-provider.git"
   },
-  "homepage": "https://github.com/aerab243/pi-qwen-provider#readme",
+  "homepage": "https://github.com/red55/pi-qwen-provider#readme",
   "engines": {
     "node": ">=20.0.0"
   },

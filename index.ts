@@ -5,7 +5,7 @@
  * Free tier: 1,000 requests/day through qwen.ai OAuth.
  *
  * Usage:
- *   pi install git:github.com/VOTRE_USERNAME/pi-qwen-provider
+ *   pi install git:github.com/red55/pi-qwen-provider
  *   # Then /login qwen-ai, or set DASHSCOPE_API_KEY=... for API key auth
  *
  * Features:
