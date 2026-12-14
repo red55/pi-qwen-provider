@@ -29,6 +29,12 @@ const QWEN_CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56";
 const QWEN_SCOPE = "openid profile email model.completion";
 const QWEN_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 
+// Subscription (paid) OAuth — qwen-code v0.30.0 device flow
+const QWEN_SUBSCRIPTION_AUTH_BASE = "https://auth.qwen.ai/api/oauth";
+const QWEN_SUBSCRIPTION_CLIENT_ID = "qwen-code-cli";
+const QWEN_SUBSCRIPTION_SCOPE = "model:invoke profile:read";
+const QWEN_SUBSCRIPTION_API_BASE = "https://api.qwen.ai/compatible-mode/v1";
+
 // User-Agent matching qwen-code (qwen.ai WAF blocks requests without one)
 const QWEN_USER_AGENT = `QwenCode/0.30.0 (${process.platform}; ${process.arch})`;
 
@@ -82,7 +88,17 @@ interface TokenResponse {
 	token_type: string;
 	expires_in: number;
 	resource_url?: string;
+	scope?: string;
 }
+
+// pi supplies onSelect at runtime (login flow-selection compat callback); the
+// imported OAuthLoginCallbacks type may not declare it, so widen locally.
+type QwenLoginCallbacks = OAuthLoginCallbacks & {
+	onSelect?: (prompt: {
+		message: string;
+		options: { id: string; label: string }[];
+	}) => Promise<string | undefined>;
+};
 
 // =============================================================================
 // OAuth Implementation
@@ -232,7 +248,23 @@ async function pollForToken(
 	throw new Error("Authentication timed out. Please try again.");
 }
 
-async function loginQwen(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
+async function loginQwen(callbacks: QwenLoginCallbacks): Promise<OAuthCredentials> {
+	let choice = "free";
+	if (typeof callbacks.onSelect === "function") {
+		const selected = await callbacks.onSelect({
+			message: "How do you want to sign in to qwen.ai?",
+			options: [
+				{ id: "free", label: "Free tier — 1,000 requests/day" },
+				{ id: "subscription", label: "Qwen Subscription — paid Plus/Pro plan" },
+			],
+		});
+		if (selected === undefined) throw new Error("Login cancelled");
+		choice = selected;
+	}
+	return choice === "subscription" ? loginQwenSubscription(callbacks) : loginQwenFree(callbacks);
+}
+
+async function loginQwenFree(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
 	const { deviceCode, verifier } = await startDeviceFlow();
 
 	// Show verification URL and user code to user
@@ -259,6 +291,139 @@ async function loginQwen(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentia
 		access: tokenResponse.access_token,
 		expires: expiresAt,
 		enterpriseUrl: tokenResponse.resource_url,
+		flow: "free",
+	};
+}
+
+// =============================================================================
+// Subscription (paid) OAuth — qwen-code v0.30.0 device flow
+// =============================================================================
+
+async function startSubscriptionDeviceFlow(signal?: AbortSignal): Promise<DeviceCodeResponse> {
+	const body = new URLSearchParams({
+		client_id: QWEN_SUBSCRIPTION_CLIENT_ID,
+		scope: QWEN_SUBSCRIPTION_SCOPE,
+	});
+
+	const response = await fetch(`${QWEN_SUBSCRIPTION_AUTH_BASE}/device/code`, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/x-www-form-urlencoded",
+			Accept: "application/json",
+			"User-Agent": QWEN_USER_AGENT,
+		},
+		body: body.toString(),
+		signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
+	});
+
+	if (!response.ok) {
+		const text = await response.text();
+		throw new Error(`Device code request failed: ${response.status} ${text}`);
+	}
+
+	const data = (await response.json()) as DeviceCodeResponse;
+
+	if (
+		!data.device_code ||
+		!data.user_code ||
+		!data.verification_uri_complete ||
+		!Number.isFinite(data.expires_in) ||
+		data.expires_in <= 0
+	) {
+		throw new Error("Invalid device code response: missing required fields");
+	}
+
+	return data;
+}
+
+async function pollSubscriptionToken(
+	deviceCode: string,
+	intervalSeconds: number | undefined,
+	expiresAt: number,
+	signal?: AbortSignal,
+): Promise<TokenResponse> {
+	// Honor the server interval (qwen-code semantics); wait BEFORE the first
+	// poll. No minimum clamp. Error handling arrives with the polling task.
+	const intervalMs =
+		typeof intervalSeconds === "number" && Number.isFinite(intervalSeconds) && intervalSeconds > 0
+			? intervalSeconds * 1000
+			: 5000;
+
+	while (Date.now() < expiresAt) {
+		if (signal?.aborted) {
+			throw new Error("Login cancelled");
+		}
+
+		await abortableSleep(Math.min(intervalMs, expiresAt - Date.now()), signal);
+
+		const body = new URLSearchParams({
+			grant_type: QWEN_GRANT_TYPE,
+			client_id: QWEN_SUBSCRIPTION_CLIENT_ID,
+			device_code: deviceCode,
+		});
+
+		const response = await fetch(`${QWEN_SUBSCRIPTION_AUTH_BASE}/token`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/x-www-form-urlencoded",
+				Accept: "application/json",
+				"User-Agent": QWEN_USER_AGENT,
+			},
+			body: body.toString(),
+		});
+
+		const data = (await response.json()) as TokenResponse;
+		if (data.access_token) {
+			return data;
+		}
+	}
+
+	throw new Error("Authentication timed out. Please try again.");
+}
+
+async function getSubscriptionUserInfo(
+	accessToken: string,
+	signal?: AbortSignal,
+): Promise<{ member_type: string }> {
+	const response = await fetch(`${QWEN_SUBSCRIPTION_AUTH_BASE}/userinfo`, {
+		headers: {
+			Accept: "application/json",
+			"User-Agent": QWEN_USER_AGENT,
+			Authorization: `Bearer ${accessToken}`,
+		},
+		signal,
+	});
+
+	if (!response.ok) {
+		const text = await response.text();
+		throw new Error(`Userinfo request failed: ${response.status} ${text}`);
+	}
+
+	return (await response.json()) as { member_type: string };
+}
+
+async function loginQwenSubscription(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
+	const deviceCode = await startSubscriptionDeviceFlow(callbacks.signal);
+
+	const authUrl = `https://chat.qwen.ai/authorize?user_code=${encodeURIComponent(deviceCode.user_code)}&client=cli&entry=qwen_code&paywallScene=cli`;
+	callbacks.onAuth({ url: authUrl, instructions: `Enter code: ${deviceCode.user_code}` });
+
+	const expiresAt = Date.now() + deviceCode.expires_in * 1000;
+	const tokenResponse = await pollSubscriptionToken(
+		deviceCode.device_code,
+		deviceCode.interval,
+		expiresAt,
+		callbacks.signal,
+	);
+
+	const userInfo = await getSubscriptionUserInfo(tokenResponse.access_token, callbacks.signal);
+
+	return {
+		refresh: tokenResponse.refresh_token || "",
+		access: tokenResponse.access_token,
+		expires: Date.now() + tokenResponse.expires_in * 1000 - 5 * 60 * 1000,
+		flow: "subscription",
+		plan: userInfo.member_type,
 	};
 }
 
