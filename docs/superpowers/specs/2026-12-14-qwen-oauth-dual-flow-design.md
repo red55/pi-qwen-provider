@@ -65,10 +65,20 @@ on runtime defaults.
    `OAuthCredentials` has an index signature). Credentials without a
    marker (already stored) are treated as `free`.
 
+### User-Agent (user decision)
+
+Use the same UA the qwen-code agent uses:
+`QwenCode/0.30.0 (${process.platform}; ${process.arch})` — the format
+from qwen-code `provider/default.ts:108` and
+`subscription-session.ts:549`, version pinned to the reference checkout
+(v0.30.0). Applied to every OAuth request (both flows), the model-catalog
+fetch, and the provider's inference headers (replacing the current
+`pi-qwen-provider` value in `QWEN_PROVIDER_CONFIG.headers`).
+
 ### Free flow (existing, fixed)
 
-Unchanged except: add `User-Agent: pi-qwen-provider/<version>` to the
-device/code, token-poll, and refresh requests. Endpoints, PKCE, client_id
+Unchanged except: add the qwen-code UA above to the device/code,
+token-poll, and refresh requests. Endpoints, PKCE, client_id
 `f0304373b74a44d2b584a3fb70ca9e56`, scope, `portal.qwen.ai/v1` base and
 `resource_url`/`enterpriseUrl` handling stay as they are.
 
@@ -130,8 +140,6 @@ Source: `packages/core/src/qwen/subscription-oauth-client.ts`,
   older pi falls back to free flow).
 - Gate subscription login on `member_type` plus/pro instead of qwen-code's
   purchase-polling UI — pi's login dialog has no equivalent surface.
-- UA value `pi-qwen-provider/<version>` (honest attribution; verified any
-  non-empty non-curl UA passes the WAF).
 - Static default model list as the subscription fallback catalog.
 - Store `plan` alongside `flow` for the welcome message (non-secret).
 
@@ -139,9 +147,9 @@ Source: `packages/core/src/qwen/subscription-oauth-client.ts`,
 
 - New `node --test` suite (Node 24 runs the TS directly; type-only
   imports are erased, no deps needed) with stubbed `fetch` and a stub
-  `pi`/callbacks: select dispatch + fallback, UA present on every OAuth
-  request, poll error/backoff handling, plan gate, refresh dispatch by
-  marker, legacy credentials without marker, model mapping.
+  `pi`/callbacks: select dispatch + fallback, qwen-code-format UA on
+  every OAuth request, poll error/backoff handling, plan gate, refresh
+  dispatch by marker, legacy credentials without marker, model mapping.
 - Live smoke: device/code POST to both endpoints returns 200 (already
   verified during analysis; re-run after implementation).
 - Manual end-to-end: user runs `/login qwen-ai` for each account type
