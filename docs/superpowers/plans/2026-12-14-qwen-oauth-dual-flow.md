@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Node `>=20` engines floor stays; tests run on Node 24 (`node --test test/`). No new dependencies, no build step, no lockfile.
+- Node `>=20` engines floor stays; tests run on Node 24 via `node --test "test/**/*.test.ts"` (verified: directory args do NOT discover `.ts` tests on this Node; glob form and cwd discovery do). No new dependencies, no build step, no lockfile.
 - Single-file provider: all product code in `index.ts`; tests in `test/oauth.test.ts`.
 - User-Agent on EVERY OAuth request (both flows), the model-catalog fetch, and provider inference headers: `` `QwenCode/0.30.0 (${process.platform}; ${process.arch})` `` (exact format, version pinned to the reference checkout).
 - Free flow unchanged except UA + `flow: "free"` marker: endpoint `https://chat.qwen.ai/api/v1/oauth2/device/code` / `.../token`, client_id `f0304373b74a44d2b584a3fb70ca9e56`, scope `openid profile email model.completion`, PKCE S256, `portal.qwen.ai/v1` default base, `resource_url` → `enterpriseUrl` handling.
@@ -22,7 +22,7 @@
 - Expires buffer: `Date.now() + expires_in * 1000 - 5 * 60 * 1000` (both flows, as today).
 - Dashscope API-key path (`DASHSCOPE_API_KEY`) untouched.
 - Version `1.0.4` → `1.1.0`.
-- Commit after each task (repo is on `main`; commit directly, do NOT push).
+- Work on branch `2026-12-14-qwen-oauth-dual-flow` (created from `main`); commit after each task; do NOT push or merge.
 - Test copy rules: exact error-message substrings asserted in tests are the user-visible copy — implement them verbatim.
 
 ## Review Focus
@@ -190,8 +190,8 @@ test("provider inference headers use qwen-code User-Agent", async () => {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test test/`
-Expected: 3 FAIL — `user-agent` header undefined / `pi-qwen-provider` does not match `UA_PATTERN`. (If `node --test test/` does not pick up `.ts` files on this Node, use `node --test test/oauth.test.ts` everywhere instead.)
+Run: `node --test "test/**/*.test.ts"`
+Expected: 3 FAIL — `user-agent` header undefined / `pi-qwen-provider` does not match `UA_PATTERN`.
 
 - [ ] **Step 3: Implement the UA fix in `index.ts`**
 
@@ -205,7 +205,7 @@ Add `"User-Agent": QWEN_USER_AGENT` to the request headers in `startDeviceFlow`,
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: 3 PASS.
 
 - [ ] **Step 5: Commit**
@@ -313,7 +313,7 @@ Add the `stubSubscriptionLogin` helper as specified in Interfaces (token route s
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: new tests FAIL (no `onSelect` handling, no `auth.qwen.ai` requests, no `flow` marker); Task 1 tests still PASS.
 
 - [ ] **Step 3: Implement selection + subscription happy path in `index.ts`**
@@ -350,7 +350,7 @@ async function loginQwen(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentia
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: all PASS (happy-path subscription test uses stub `interval: 0.05` → ~50 ms real wait).
 
 - [ ] **Step 5: Commit**
@@ -523,7 +523,7 @@ Note on the 429 test arithmetic: first poll at t=5000; backoff delay 30000 → s
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: new tests FAIL (pending loop not implemented, no gate, no backoff); earlier tasks PASS.
 
 - [ ] **Step 3: Implement in `index.ts`**
@@ -534,7 +534,7 @@ Expected: new tests FAIL (pending loop not implemented, no gate, no backoff); ea
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: all PASS, suite completes in a few seconds (fake timers).
 
 - [ ] **Step 5: Commit**
@@ -608,7 +608,7 @@ test("subscription refresh 400/401 tells the user to login again", async () => {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: subscription refresh tests FAIL (dispatcher absent; legacy endpoint hit instead).
 
 - [ ] **Step 3: Implement in `index.ts`**
@@ -627,7 +627,7 @@ async function refreshQwenToken(credentials: OAuthCredentials): Promise<OAuthCre
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: all PASS.
 
 - [ ] **Step 5: Commit**
@@ -748,7 +748,7 @@ test("welcome message names the subscription plan", async () => {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: new tests FAIL (no catalog fetch, wrong base, welcome copy).
 
 - [ ] **Step 3: Implement in `index.ts`**
@@ -757,7 +757,7 @@ Add `fetchSubscriptionModels` + `mapSubscriptionModel` per Interfaces. Keep a se
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `node --test test/`
+Run: `node --test "test/**/*.test.ts"`
 Expected: all PASS.
 
 - [ ] **Step 5: Commit**
@@ -782,7 +782,7 @@ git commit -m "Subscription model catalog, api.qwen.ai base URL, session_start a
 
 - [ ] **Step 1: Update `package.json`**
 
-`"version": "1.1.0"`; add `"scripts": { "test": "node --test test/" }`. No other changes (no deps, no lockfile).
+`"version": "1.1.0"`; add `"scripts": { "test": "node --test \"test/**/*.test.ts\"" }`. No other changes (no deps, no lockfile).
 
 - [ ] **Step 2: Update `README.md`**
 
