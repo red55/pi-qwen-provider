@@ -37,7 +37,8 @@ beforeEach(() => {
 		for (const [k, v] of Object.entries(init.headers ?? {})) headers[k.toLowerCase()] = String(v);
 		const req: CapturedRequest = { url, method: init.method ?? "GET", headers, body };
 		captured.push(req);
-		const r = routes.find((x) => x.match(url, body));
+		// Last match wins so routes registered after a stub can override it.
+		const r = routes.findLast((x) => x.match(url, body));
 		if (!r) return new Response("no route", { status: 599 });
 		return r.respond(req);
 	}) as typeof fetch;
@@ -220,4 +221,148 @@ test("subscription device/code WAF 405 HTML fails with readable error", async ()
 	const { config } = await loadProvider();
 	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
 	await assert.rejects(config.oauth.login(callbacks), /405/);
+});
+
+function subscriptionLogin(callbacks: any) {
+	const p = loadProvider().then(({ config }) => config.oauth.login(callbacks));
+	// Attach an eager handler so a rejection raised during a fake-timer tick
+	// (before assert.rejects subscribes) is not flagged as an unhandledRejection
+	// by node:test. `p` itself still rejects; assert.rejects / await observe it.
+	p.catch(() => {});
+	return p;
+}
+
+const pending = () => json(400, { error: "authorization_pending" });
+const subSuccess = () => json(200, { access_token: "sub-access-1", refresh_token: "sub-refresh-1", token_type: "Bearer", expires_in: 3600, scope: "model:invoke profile:read" });
+
+test("poll waits out authorization_pending at the server interval", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [pending, pending, subSuccess] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);
+	await timers.tick(5000);
+	await timers.tick(5000);
+	const cred = await p;
+	assert.equal(cred.access, "sub-access-1");
+	const polls = captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token");
+	assert.equal(polls.length, 3);
+});
+
+test("slow_down increases the interval by 5s", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [
+		() => json(400, { error: "slow_down" }), subSuccess,
+	] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);  // first poll -> slow_down, interval becomes 10s
+	await timers.tick(5000);  // t=10s: not enough
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 1);
+	await timers.tick(5000);  // t=15s: second poll succeeds
+	assert.equal((await p).access, "sub-access-1");
+});
+
+test("429 backs off honoring Retry-After", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [
+		() => json(429, { error: "rate_limited" }, { "Retry-After": "30" }), subSuccess,
+	] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);  // t=5s: poll 1 -> 429; delay = max(5s, 10s, 30s) = 30s
+	await timers.tick(25000); // t=30s: still waiting
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 1);
+	await timers.tick(5000);  // t=35s: poll 2 succeeds
+	assert.equal((await p).access, "sub-access-1");
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 2);
+});
+
+test("expired_token fails with a clear message", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [() => json(400, { error: "expired_token" })] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);
+	await assert.rejects(p, /expired/i);
+});
+
+test("access_denied fails with a clear message", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [() => json(400, { error: "access_denied" })] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);
+	await assert.rejects(p, /denied/i);
+});
+
+test("deadline expiry fails even while pending", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [pending] }); // repeats pending forever
+	route((u) => u === "https://auth.qwen.ai/api/oauth/device/code", () =>
+		json(200, { device_code: "d", user_code: "U-1", verification_uri: "https://chat.qwen.ai/device", verification_uri_complete: "https://chat.qwen.ai/device?user_code=U-1", expires_in: 12, interval: 5 }));
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	for (let i = 0; i < 4; i++) await timers.tick(5000);
+	await assert.rejects(p, /expired/i);
+});
+
+test("non-JSON token response fails with readable error", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [() => new Response("<html>405</html>", { status: 200 })] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);
+	await assert.rejects(p, /invalid|token/i);
+});
+
+test("missing or zero server interval falls back to 5s", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 0 });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(1000);
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 0);
+	await timers.tick(4000);
+	assert.equal((await p).access, "sub-access-1");
+});
+
+test("free member_type is rejected with the plan-gate message", async () => {
+	stubSubscriptionLogin({ memberType: "free" });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	await assert.rejects(subscriptionLogin(callbacks),
+		/No active Qwen Subscription \(plan: free\)\. Choose the free tier, or activate a plan at https:\/\/chat\.qwen\.ai\/\?memberPlan=qwen_code/);
+});
+
+test("missing member_type is rejected by the plan gate", async () => {
+	stubSubscriptionLogin();
+	route((u) => u === "https://auth.qwen.ai/api/oauth/userinfo", () => json(200, { sub: "u1", name: "T", email: "t@e.com" }));
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	await assert.rejects(subscriptionLogin(callbacks), /No active Qwen Subscription/);
+});
+
+test("PRO member_type passes the gate case-insensitively", async () => {
+	stubSubscriptionLogin({ memberType: "PRO" });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const cred = await subscriptionLogin(callbacks);
+	assert.equal(cred.plan, "PRO");
+});
+
+test("abort signal cancels polling", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [pending] });
+	const controller = new AbortController();
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription", signal: controller.signal });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	controller.abort();
+	await assert.rejects(p, /cancelled/i);
 });

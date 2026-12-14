@@ -336,25 +336,36 @@ async function startSubscriptionDeviceFlow(signal?: AbortSignal): Promise<Device
 	return data;
 }
 
+// Port of qwen-code subscription-oauth-client retryAfterMs: Retry-After may be
+// delta-seconds or an HTTP-date. Non-finite -> undefined; clamp to >= 0.
+function retryAfterMs(value: string | null): number | undefined {
+	if (!value) return undefined;
+	const seconds = Number(value);
+	const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
+	return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
+}
+
 async function pollSubscriptionToken(
 	deviceCode: string,
 	intervalSeconds: number | undefined,
 	expiresAt: number,
 	signal?: AbortSignal,
 ): Promise<TokenResponse> {
-	// Honor the server interval (qwen-code semantics); wait BEFORE the first
-	// poll. No minimum clamp. Error handling arrives with the polling task.
-	const intervalMs =
+	// qwen-code pollForToken semantics: wait BEFORE each poll. `delay` starts at
+	// the server interval; authorization_pending keeps it, slow_down adds 5s,
+	// and 429/5xx/network errors back off (honoring Retry-After).
+	let intervalMs =
 		typeof intervalSeconds === "number" && Number.isFinite(intervalSeconds) && intervalSeconds > 0
 			? intervalSeconds * 1000
 			: 5000;
+	let delay = intervalMs;
 
 	while (Date.now() < expiresAt) {
 		if (signal?.aborted) {
 			throw new Error("Login cancelled");
 		}
 
-		await abortableSleep(Math.min(intervalMs, expiresAt - Date.now()), signal);
+		await abortableSleep(Math.min(delay, expiresAt - Date.now()), signal);
 
 		const body = new URLSearchParams({
 			grant_type: QWEN_GRANT_TYPE,
@@ -362,29 +373,70 @@ async function pollSubscriptionToken(
 			device_code: deviceCode,
 		});
 
-		const response = await fetch(`${QWEN_SUBSCRIPTION_AUTH_BASE}/token`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/x-www-form-urlencoded",
-				Accept: "application/json",
-				"User-Agent": QWEN_USER_AGENT,
-			},
-			body: body.toString(),
-		});
+		let response: Response;
+		try {
+			response = await fetch(`${QWEN_SUBSCRIPTION_AUTH_BASE}/token`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/x-www-form-urlencoded",
+					Accept: "application/json",
+					"User-Agent": QWEN_USER_AGENT,
+				},
+				body: body.toString(),
+			});
+		} catch (error) {
+			// Network/timeout failure: back off like 429/5xx, unless the caller
+			// aborted (then surface the cancellation).
+			if (signal?.aborted) throw error;
+			delay = Math.max(intervalMs, delay * 2, 0);
+			continue;
+		}
 
-		const data = (await response.json()) as TokenResponse;
-		if (data.access_token) {
+		const responseText = await response.text();
+		let data: TokenResponse & { error?: string; error_description?: string };
+		try {
+			data = JSON.parse(responseText) as TokenResponse & { error?: string; error_description?: string };
+		} catch {
+			throw new Error("Token request failed: invalid JSON response");
+		}
+
+		if (response.ok && data.access_token) {
 			return data;
 		}
+
+		const error = data.error;
+		if (response.status === 400 && error === "authorization_pending") {
+			delay = intervalMs;
+			continue;
+		}
+		if (response.status === 400 && error === "slow_down") {
+			intervalMs += 5000;
+			delay = intervalMs;
+			continue;
+		}
+		if (response.status === 429 || response.status >= 500) {
+			delay = Math.max(intervalMs, delay * 2, retryAfterMs(response.headers.get("Retry-After")) ?? 0);
+			continue;
+		}
+		if (error === "expired_token") {
+			throw new Error("Device code expired. Please restart authentication.");
+		}
+		if (error === "access_denied") {
+			throw new Error("Authorization denied by user.");
+		}
+		if (error) {
+			throw new Error(`Token request failed: ${error} - ${data.error_description || ""}`);
+		}
+		throw new Error(`Token request failed: ${response.status} ${response.statusText}. Response: ${responseText}`);
 	}
 
-	throw new Error("Authentication timed out. Please try again.");
+	throw new Error("Device code expired. Please restart authentication.");
 }
 
 async function getSubscriptionUserInfo(
 	accessToken: string,
 	signal?: AbortSignal,
-): Promise<{ member_type: string }> {
+): Promise<{ member_type?: string }> {
 	const response = await fetch(`${QWEN_SUBSCRIPTION_AUTH_BASE}/userinfo`, {
 		headers: {
 			Accept: "application/json",
@@ -399,7 +451,7 @@ async function getSubscriptionUserInfo(
 		throw new Error(`Userinfo request failed: ${response.status} ${text}`);
 	}
 
-	return (await response.json()) as { member_type: string };
+	return (await response.json()) as { member_type?: string };
 }
 
 async function loginQwenSubscription(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
@@ -417,6 +469,12 @@ async function loginQwenSubscription(callbacks: OAuthLoginCallbacks): Promise<OA
 	);
 
 	const userInfo = await getSubscriptionUserInfo(tokenResponse.access_token, callbacks.signal);
+
+	// Subscription inference requires a paid Plus/Pro plan (case-insensitive).
+	const plan = (userInfo.member_type ?? "").toLowerCase();
+	if (plan !== "plus" && plan !== "pro") {
+		throw new Error(`No active Qwen Subscription (plan: ${userInfo.member_type ?? "unknown"}). Choose the free tier, or activate a plan at https://chat.qwen.ai/?memberPlan=qwen_code`);
+	}
 
 	return {
 		refresh: tokenResponse.refresh_token || "",
