@@ -1,5 +1,8 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import extension from "../index.ts";
 
 interface CapturedRequest {
@@ -547,4 +550,53 @@ test("welcome message names the subscription plan", async () => {
 	};
 	const result = await handlers["before_agent_start"]({}, ctx);
 	assert.match(result.message.content, /Qwen Subscription: plus/);
+});
+
+// pi 1.10 removed modelRegistry.authStorage; credentials live in <agent-dir>/auth.json.
+async function withAgentDir(authJson: unknown | null, fn: () => Promise<void>): Promise<void> {
+	const dir = mkdtempSync(join(tmpdir(), "pi-qwen-auth-"));
+	if (authJson !== null) writeFileSync(join(dir, "auth.json"), JSON.stringify(authJson));
+	const prev = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		await fn();
+	} finally {
+		if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prev;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("session_start reads auth.json when authStorage is absent (pi 1.10)", async () => {
+	await withAgentDir({ "qwen-ai": { type: "oauth", access: "sub-access-1", refresh: "r", expires: Date.now() + 3600_000, flow: "subscription", plan: "plus" } }, async () => {
+		stubSubscriptionLogin();
+		const { handlers } = await loadProvider();
+		let reregistered: any;
+		const ctx = {
+			modelRegistry: { registerProvider: (_id: string, cfg: any) => { reregistered = cfg; } },
+		};
+		await handlers["session_start"]({}, ctx);
+		assert.equal(reregistered?.baseUrl, "https://api.qwen.ai/compatible-mode/v1");
+	});
+});
+
+test("welcome reads the plan from auth.json when authStorage is absent (pi 1.10)", async () => {
+	await withAgentDir({ "qwen-ai": { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 3600_000, flow: "subscription", plan: "pro" } }, async () => {
+		const { handlers } = await loadProvider();
+		const ctx = { model: { provider: "qwen-ai" }, modelRegistry: {} };
+		const result = await handlers["before_agent_start"]({}, ctx);
+		assert.match(result.message.content, /Qwen Subscription: pro/);
+	});
+});
+
+test("session_start without authStorage or auth.json is a silent no-op", async () => {
+	await withAgentDir(null, async () => {
+		const { handlers } = await loadProvider();
+		let reregistered: any;
+		const ctx = {
+			modelRegistry: { registerProvider: (_id: string, cfg: any) => { reregistered = cfg; } },
+		};
+		await handlers["session_start"]({}, ctx);
+		assert.equal(reregistered, undefined);
+	});
 });

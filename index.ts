@@ -15,6 +15,9 @@
  *   - Fallback to API key (Dashscope)
  */
 
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@mariozechner/pi-ai";
 import type { ExtensionAPI, ProviderModelConfig } from "@mariozechner/pi-coding-agent";
 
@@ -590,6 +593,23 @@ function getQwenBaseUrl(resourceUrl?: string): string {
 	return url;
 }
 
+// pi <= 1.9 exposed modelRegistry.authStorage; pi 1.10 removed it and stores
+// credentials in <agent-dir>/auth.json (PI_CODING_AGENT_DIR overrides the dir).
+function getStoredQwenCredential(ctx: any): any {
+	const legacy = ctx?.modelRegistry?.authStorage?.get?.("qwen-ai");
+	if (legacy) return legacy;
+	try {
+		const envDir = process.env.PI_CODING_AGENT_DIR;
+		const agentDir = envDir
+			? envDir.replace(/^~(?=\/|$)/, homedir())
+			: join(homedir(), ".pi", "agent");
+		const store = JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8"));
+		return store?.["qwen-ai"];
+	} catch {
+		return undefined;
+	}
+}
+
 // =============================================================================
 // Dynamic Model Fetching
 // =============================================================================
@@ -869,7 +889,7 @@ export default async function (pi: ExtensionAPI) {
 
 	// After session starts, pre-fetch all models if already logged in
 	pi.on("session_start", async (_event, ctx) => {
-		const cred = ctx.modelRegistry.authStorage.get("qwen-ai");
+		const cred = getStoredQwenCredential(ctx);
 		if (cred?.type !== "oauth") return;
 
 		if ((cred as any).flow === "subscription") {
@@ -910,7 +930,7 @@ export default async function (pi: ExtensionAPI) {
 
 		welcomeShown = true;
 
-		const cred = ctx.modelRegistry.authStorage.get("qwen-ai");
+		const cred = getStoredQwenCredential(ctx);
 
 		if (cred?.type === "oauth" && (cred as any).flow === "subscription") {
 			return {
