@@ -110,15 +110,17 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 			reject(new Error("Login cancelled"));
 			return;
 		}
-		const timeout = setTimeout(resolve, ms);
-		signal?.addEventListener(
-			"abort",
-			() => {
-				clearTimeout(timeout);
-				reject(new Error("Login cancelled"));
-			},
-			{ once: true },
-		);
+		const onAbort = () => {
+			clearTimeout(timeout);
+			reject(new Error("Login cancelled"));
+		};
+		const timeout = setTimeout(() => {
+			// Remove the abort listener on normal resolve so a long-lived signal
+			// does not accumulate one listener per poll iteration.
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
 	});
 }
 
@@ -383,12 +385,22 @@ async function pollSubscriptionToken(
 					"User-Agent": QWEN_USER_AGENT,
 				},
 				body: body.toString(),
+				signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
 			});
 		} catch (error) {
 			// Network/timeout failure: back off like 429/5xx, unless the caller
 			// aborted (then surface the cancellation).
 			if (signal?.aborted) throw error;
 			delay = Math.max(intervalMs, delay * 2, 0);
+			continue;
+		}
+
+		// Route 429/5xx on status BEFORE touching the body: transient proxy/CDN
+		// errors and WAF block pages are often non-JSON HTML, and Retry-After
+		// comes from headers. Back off rather than aborting login (qwen-code
+		// tolerates unparseable bodies and routes on status).
+		if (response.status === 429 || response.status >= 500) {
+			delay = Math.max(intervalMs, delay * 2, retryAfterMs(response.headers.get("Retry-After")) ?? 0);
 			continue;
 		}
 
@@ -412,10 +424,6 @@ async function pollSubscriptionToken(
 		if (response.status === 400 && error === "slow_down") {
 			intervalMs += 5000;
 			delay = intervalMs;
-			continue;
-		}
-		if (response.status === 429 || response.status >= 500) {
-			delay = Math.max(intervalMs, delay * 2, retryAfterMs(response.headers.get("Retry-After")) ?? 0);
 			continue;
 		}
 		if (error === "expired_token") {
@@ -443,7 +451,7 @@ async function getSubscriptionUserInfo(
 			"User-Agent": QWEN_USER_AGENT,
 			Authorization: `Bearer ${accessToken}`,
 		},
-		signal,
+		signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
 	});
 
 	if (!response.ok) {

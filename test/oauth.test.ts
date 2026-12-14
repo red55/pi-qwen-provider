@@ -281,6 +281,54 @@ test("429 backs off honoring Retry-After", async (t) => {
 	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 2);
 });
 
+test("429 backs off honoring an HTTP-date Retry-After", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [
+		() => json(429, { error: "rate_limited" }, { "Retry-After": new Date(Date.now() + 30000).toUTCString() }), subSuccess,
+	] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);  // t=5s: poll 1 -> 429; Retry-After date is 30s ahead -> delay 30s
+	await timers.tick(25000); // t=30s: still waiting
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 1);
+	await timers.tick(5000);  // t=35s: poll 2 succeeds
+	assert.equal((await p).access, "sub-access-1");
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 2);
+});
+
+test("non-JSON 5xx backs off instead of aborting login", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [
+		() => new Response("<html><body>503 Service Unavailable</body></html>", { status: 503 }), subSuccess,
+	] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);  // t=5s: poll 1 -> 503 HTML; delay = max(5s, 10s, 0) = 10s
+	await timers.tick(5000);  // t=10s: still waiting
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 1);
+	await timers.tick(5000);  // t=15s: poll 2 succeeds
+	assert.equal((await p).access, "sub-access-1");
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 2);
+});
+
+test("fetch rejection backs off and recovers", async (t) => {
+	const timers = useFakeTimers(t);
+	stubSubscriptionLogin({ interval: 5, tokenResponses: [
+		() => Promise.reject(new TypeError("fetch failed")), subSuccess,
+	] });
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const p = subscriptionLogin(callbacks);
+	await timers.flush();
+	await timers.tick(5000);  // t=5s: poll 1 rejects; delay = max(5s, 10s, 0) = 10s
+	await timers.tick(5000);  // t=10s: still waiting
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 1);
+	await timers.tick(5000);  // t=15s: poll 2 succeeds
+	assert.equal((await p).access, "sub-access-1");
+	assert.equal(captured.filter((r) => r.url === "https://auth.qwen.ai/api/oauth/token").length, 2);
+});
+
 test("expired_token fails with a clear message", async (t) => {
 	const timers = useFakeTimers(t);
 	stubSubscriptionLogin({ interval: 5, tokenResponses: [() => json(400, { error: "expired_token" })] });

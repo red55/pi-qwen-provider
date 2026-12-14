@@ -26,7 +26,7 @@
   },
   "homepage": "https://github.com/red55/pi-qwen-provider#readme",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.3.0"
   },
   "pi": {
     "extensions": [
