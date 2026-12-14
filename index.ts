@@ -647,6 +647,59 @@ async function fetchQwenModels(_token?: string): Promise<ProviderModelConfig[]> 
 	return getDefaultModels();
 }
 
+// Subscription (paid) model catalog — api.qwen.ai compatible-mode /models
+interface SubscriptionModel {
+	id: string;
+	display_name?: string;
+	thinking_strength?: unknown[];
+	input_modalities?: string[];
+	context_window_tokens?: number;
+}
+
+function mapSubscriptionModel(m: SubscriptionModel): ProviderModelConfig {
+	const contextWindow = m.context_window_tokens || 100000;
+	const reasoning = Array.isArray(m.thinking_strength) && m.thinking_strength.length > 0;
+
+	return {
+		id: m.id,
+		name: m.display_name || m.id,
+		reasoning: reasoning,
+		input: ["text", ...(m.input_modalities?.includes("image") ? ["image"] : [])],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, // Included in subscription
+		contextWindow: contextWindow,
+		maxTokens: Math.ceil(contextWindow * 0.2),
+		compat: {
+			supportsDeveloperRole: false,
+			...(reasoning ? { thinkingFormat: "qwen" } : {}),
+		},
+	};
+}
+
+async function fetchSubscriptionModels(token: string): Promise<ProviderModelConfig[]> {
+	const response = await fetch(`${QWEN_SUBSCRIPTION_API_BASE}/models`, {
+		headers: {
+			Accept: "application/json",
+			"User-Agent": QWEN_USER_AGENT,
+			Authorization: `Bearer ${token}`,
+		},
+		signal: AbortSignal.timeout(MODELS_FETCH_TIMEOUT_MS),
+	});
+
+	if (!response.ok) {
+		const text = await response.text();
+		throw new Error(`Subscription models request failed: ${response.status} ${text}`);
+	}
+
+	const data = (await response.json()) as { data?: SubscriptionModel[] };
+	if (!data || !Array.isArray(data.data)) {
+		throw new Error("Invalid subscription models response: missing data array");
+	}
+
+	return data.data
+		.filter((m) => m && typeof m.id === "string" && m.id.length > 0)
+		.map(mapSubscriptionModel);
+}
+
 // Default models fallback
 function getDefaultModels(): ProviderModelConfig[] {
 	return [
@@ -726,6 +779,27 @@ const QWEN_PROVIDER_CONFIG = {
 	},
 };
 
+// Merge a model catalog over the registered qwen-ai template entry, keeping
+// non-qwen models untouched and pointing qwen models at the OAuth base URL.
+function mergeCatalogOverTemplate(models: any[], catalog: ProviderModelConfig[], baseUrl: string): any[] {
+	const template = models.find((m: any) => m.provider === "qwen-ai");
+	if (!template) return models;
+	const nonQwen = models.filter((m: any) => m.provider !== "qwen-ai");
+	const fullModels = catalog.map((m) => ({
+		...template,
+		id: m.id,
+		name: m.name,
+		reasoning: m.reasoning,
+		input: m.input,
+		cost: m.cost,
+		contextWindow: m.contextWindow,
+		maxTokens: m.maxTokens,
+		compat: m.compat,
+		baseUrl: baseUrl, // Use OAuth-specific base URL!
+	}));
+	return [...nonQwen, ...fullModels];
+}
+
 // =============================================================================
 // Extension Entry Point
 // =============================================================================
@@ -734,46 +808,44 @@ export default async function (pi: ExtensionAPI) {
 	// Fetch default models at load time so the provider is immediately usable.
 	const defaultModels = getDefaultModels();
 
-	// Full model list cached after login.
+	// Full model list cached after login (free flow).
 	let cachedAllModels: ProviderModelConfig[] = [];
+	// Live subscription catalog cached after login / session_start.
+	let cachedSubscriptionModels: ProviderModelConfig[] = [];
 
 	function makeOAuthConfig() {
 		return {
 			name: "Qwen AI (OAuth)",
 			login: async (callbacks: OAuthLoginCallbacks) => {
 				const cred = await loginQwen(callbacks);
-				// Cache full models after successful login
-				cachedAllModels = await fetchQwenModels(cred.access).catch(() => []);
+				// Cache the flow's model catalog after successful login
+				if ((cred as any).flow === "subscription") {
+					cachedSubscriptionModels = await fetchSubscriptionModels(cred.access).catch(() => []);
+				} else {
+					cachedAllModels = await fetchQwenModels(cred.access).catch(() => []);
+				}
 				return cred;
 			},
 			refreshToken: refreshQwenToken,
 			getApiKey: (cred: OAuthCredentials) => cred.access,
 			modifyModels: (models: any[], cred: OAuthCredentials) => {
+				// Subscription: fixed api.qwen.ai base; live catalog when cached,
+				// static defaults otherwise.
+				if ((cred as any).flow === "subscription") {
+					const catalog = cachedSubscriptionModels.length > 0 ? cachedSubscriptionModels : getDefaultModels();
+					return mergeCatalogOverTemplate(models, catalog, QWEN_SUBSCRIPTION_API_BASE);
+				}
+
 				// Update baseUrl based on OAuth credentials (important!)
 				const baseUrl = getQwenBaseUrl(cred.enterpriseUrl as string | undefined);
-				
+
 				// If we have cached models, use them with updated baseUrl
 				if (cachedAllModels.length > 0) {
-					const template = models.find((m: any) => m.provider === "qwen-ai");
-					if (!template) return models;
-					const nonQwen = models.filter((m: any) => m.provider !== "qwen-ai");
-					const fullModels = cachedAllModels.map((m) => ({
-						...template,
-						id: m.id,
-						name: m.name,
-						reasoning: m.reasoning,
-						input: m.input,
-						cost: m.cost,
-						contextWindow: m.contextWindow,
-						maxTokens: m.maxTokens,
-						compat: m.compat,
-						baseUrl: baseUrl, // Use OAuth-specific base URL!
-					}));
-					return [...nonQwen, ...fullModels];
+					return mergeCatalogOverTemplate(models, cachedAllModels, baseUrl);
 				}
-				
+
 				// Update default models with OAuth baseUrl
-				return models.map((m: any) => 
+				return models.map((m: any) =>
 					m.provider === "qwen-ai" ? { ...m, baseUrl } : m
 				);
 			},
@@ -791,6 +863,19 @@ export default async function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		const cred = ctx.modelRegistry.authStorage.get("qwen-ai");
 		if (cred?.type !== "oauth") return;
+
+		if ((cred as any).flow === "subscription") {
+			cachedSubscriptionModels = await fetchSubscriptionModels(cred.access).catch(() => []);
+			// Always re-register on the subscription base, even if the live
+			// catalog fetch failed (modifyModels falls back to defaults).
+			ctx.modelRegistry.registerProvider("qwen-ai", {
+				...QWEN_PROVIDER_CONFIG,
+				baseUrl: QWEN_SUBSCRIPTION_API_BASE,
+				models: defaultModels,
+				oauth: makeOAuthConfig(),
+			});
+			return;
+		}
 
 		// Get the correct baseUrl from OAuth credentials
 		const enterpriseUrl = (cred as any).enterpriseUrl;
@@ -818,6 +903,17 @@ export default async function (pi: ExtensionAPI) {
 		welcomeShown = true;
 
 		const cred = ctx.modelRegistry.authStorage.get("qwen-ai");
+
+		if (cred?.type === "oauth" && (cred as any).flow === "subscription") {
+			return {
+				message: {
+					customType: "qwen-welcome",
+					content: `Connected to Qwen AI via OAuth (Qwen Subscription: ${(cred as any).plan ?? "active"}).`,
+					display: "inline",
+				},
+			};
+		}
+
 		const authMethod = cred?.type === "oauth" ? "OAuth (qwen.ai)" : "API Key (Dashscope)";
 
 		return {

@@ -412,3 +412,91 @@ test("subscription refresh 400/401 tells the user to login again", async () => {
 			/Qwen Subscription login expired\. Please \/login qwen-ai again\./);
 	}
 });
+
+test("subscription login caches the live model catalog and modifyModels uses the subscription base", async () => {
+	stubSubscriptionLogin();
+	const { config } = await loadProvider();
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const cred = await config.oauth.login(callbacks);
+	const modelsReq = captured.find((r) => r.url === "https://api.qwen.ai/compatible-mode/v1/models")!;
+	assert.equal(modelsReq.headers["authorization"], "Bearer sub-access-1");
+	assert.match(modelsReq.headers["user-agent"], UA_PATTERN);
+	const template = { id: "tpl", name: "tpl", provider: "qwen-ai", baseUrl: "https://portal.qwen.ai/v1" };
+	const other = { id: "x", provider: "other" };
+	const out = config.oauth.modifyModels([template, other], cred);
+	assert.ok(out.some((m: any) => m.provider === "other"));
+	const qwenModels = out.filter((m: any) => m.provider === "qwen-ai");
+	assert.equal(qwenModels.length, 1);
+	assert.equal(qwenModels[0].id, "qwen3-max");
+	assert.equal(qwenModels[0].name, "Qwen3 Max");
+	assert.equal(qwenModels[0].baseUrl, "https://api.qwen.ai/compatible-mode/v1");
+	assert.equal(qwenModels[0].contextWindow, 262144);
+	assert.equal(qwenModels[0].reasoning, true);
+	assert.deepEqual(qwenModels[0].input, ["text"]);
+});
+
+test("model mapping: image modality, no thinking_strength, missing fields", async () => {
+	stubSubscriptionLogin();
+	// Registered after the stub so last-match-wins serves this catalog instead.
+	route((u) => u === "https://api.qwen.ai/compatible-mode/v1/models", () =>
+		json(200, { data: [
+			{ id: "vl", input_modalities: ["text", "image"] },
+			{ id: "plain" },
+			{ display_name: "no id, skipped" },
+		] }));
+	const { config } = await loadProvider();
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const cred = await config.oauth.login(callbacks);
+	const out = config.oauth.modifyModels([{ id: "tpl", provider: "qwen-ai" }], cred);
+	const byId = Object.fromEntries(out.filter((m: any) => m.provider === "qwen-ai").map((m: any) => [m.id, m]));
+	assert.deepEqual(byId["vl"].input, ["text", "image"]);
+	assert.equal(byId["vl"].reasoning, false);
+	assert.equal(byId["plain"].contextWindow, 100000);
+	assert.equal(byId["plain"].name, "plain");
+	assert.ok(!byId["no id, skipped"]);
+});
+
+test("models fetch failure falls back to the default list on the subscription base", async () => {
+	stubSubscriptionLogin();
+	route((u) => u === "https://api.qwen.ai/compatible-mode/v1/models", () => new Response("boom", { status: 500 }));
+	const { config } = await loadProvider();
+	const { callbacks } = loginCallbacks({ onSelect: async () => "subscription" });
+	const cred = await config.oauth.login(callbacks);
+	const out = config.oauth.modifyModels([{ id: "tpl", provider: "qwen-ai" }], cred);
+	const qwen = out.filter((m: any) => m.provider === "qwen-ai");
+	assert.ok(qwen.length > 1); // static defaults
+	assert.ok(qwen.every((m: any) => m.baseUrl === "https://api.qwen.ai/compatible-mode/v1"));
+});
+
+test("free credentials keep the portal base and existing model behavior", async () => {
+	stubFreeLogin();
+	const { config } = await loadProvider();
+	const { callbacks } = loginCallbacks();
+	const cred = await config.oauth.login(callbacks);
+	const out = config.oauth.modifyModels([{ id: "tpl", provider: "qwen-ai", baseUrl: "x" }], cred);
+	assert.ok(out.every((m: any) => m.provider !== "qwen-ai" || m.baseUrl === "https://portal.qwen.ai/v1"));
+});
+
+test("session_start re-registers with the subscription base for subscription credentials", async () => {
+	stubSubscriptionLogin();
+	const { config, handlers } = await loadProvider();
+	let reregistered: any;
+	const ctx = {
+		modelRegistry: {
+			authStorage: { get: () => ({ type: "oauth", access: "sub-access-1", refresh: "r", expires: Date.now() + 3600_000, flow: "subscription", plan: "plus" }) },
+			registerProvider: (_id: string, cfg: any) => { reregistered = cfg; },
+		},
+	};
+	await handlers["session_start"]({}, ctx);
+	assert.equal(reregistered.baseUrl, "https://api.qwen.ai/compatible-mode/v1");
+});
+
+test("welcome message names the subscription plan", async () => {
+	const { handlers } = await loadProvider();
+	const ctx = {
+		model: { provider: "qwen-ai" },
+		modelRegistry: { authStorage: { get: () => ({ type: "oauth", flow: "subscription", plan: "plus" }) } },
+	};
+	const result = await handlers["before_agent_start"]({}, ctx);
+	assert.match(result.message.content, /Qwen Subscription: plus/);
+});
