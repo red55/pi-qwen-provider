@@ -1,7 +1,7 @@
 # Qwen provider: fix OAuth 405 and support both qwen.ai login flows
 
 Date: 2026-12-14
-Status: proposed (awaiting approval)
+Status: approved (2026-12-14)
 
 ## Intent
 
